@@ -1,0 +1,272 @@
+name: RDP
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '20 20 26 12 *'
+
+jobs:
+  secure-rdp:
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Keep Program Files on C
+        shell: pwsh
+        run: |
+          $k64 = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion'
+          $k32 = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion'
+          Set-ItemProperty $k64 -Name ProgramFilesDir -Value 'C:\Program Files'
+          Set-ItemProperty $k64 -Name 'ProgramFilesDir (x86)' -Value 'C:\Program Files (x86)'
+          Set-ItemProperty $k64 -Name ProgramW6432Dir -Value 'C:\Program Files'
+          Set-ItemProperty $k32 -Name ProgramFilesDir -Value 'C:\Program Files (x86)'
+          Set-ItemProperty $k32 -Name 'ProgramFilesDir (x86)' -Value 'C:\Program Files (x86)'
+          Set-ItemProperty $k32 -Name ProgramW6432Dir -Value 'C:\Program Files'
+
+      - name: Enable RDP
+        shell: pwsh
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name fDenyTSConnections -Value 0 -Force
+          Restart-Service -Name TermService -Force
+
+      - name: Create admin user
+        shell: pwsh
+        run: |
+          secedit /export /cfg C:\secpol.cfg
+          (Get-Content C:\secpol.cfg) -replace 'PasswordComplexity = 1', 'PasswordComplexity = 0' | Set-Content C:\secpol.cfg
+          secedit /configure /db C:\Windows\security\local.sdb /cfg C:\secpol.cfg /areas SECURITYPOLICY
+          Remove-Item C:\secpol.cfg -Force
+
+          $securePass = ConvertTo-SecureString "password" -AsPlainText -Force
+          New-LocalUser -Name "admin" -Password $securePass -AccountNeverExpires -PasswordNeverExpires
+          Add-LocalGroupMember -Group "Administrators" -Member "admin"
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "admin"
+
+      - name: Install AnyDesk
+        shell: pwsh
+        run: |
+          choco install anydesk -y --no-progress
+          $any = "${env:ProgramFiles(x86)}\AnyDesk\AnyDesk.exe"
+          if (-not (Test-Path $any)) { $any = "$env:ProgramFiles\AnyDesk\AnyDesk.exe" }
+
+          Start-Service AnyDesk -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 10
+
+          cmd /c "echo admin123| `"$any`" --set-password"
+
+          $id = $null
+          for ($i = 0; $i -lt 10 -and -not $id; $i++) {
+            $id = (& $any --get-id) 2>$null
+            if (-not $id) { Start-Sleep -Seconds 5 }
+          }
+          if (-not $id) { Write-Warning "Could not read AnyDesk ID" }
+          "ANYDESK_ID=$id" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Funny desktop shortcuts
+        shell: pwsh
+        run: |
+          $desk = "C:\Users\Public\Desktop"
+          New-Item -ItemType Directory -Path $desk -Force | Out-Null
+          $links = @{
+            "Welcome to Zombo"  = "https://www.zombo.com"
+            "Pointer Pointer"   = "https://pointerpointer.com"
+            "Hacker Typer"      = "https://hackertyper.net"
+            "The Useless Web"   = "https://theuselessweb.com"
+            "Windows 93"        = "https://www.windows93.net"
+            "Cat Bounce"        = "https://cat-bounce.com"
+            "Neal Fun"          = "https://neal.fun"
+          }
+          foreach ($name in $links.Keys) {
+            Set-Content -Path "$desk\$name.url" -Value "[InternetShortcut]`r`nURL=$($links[$name])"
+          }
+          Set-Content -Path "$desk\READ ME.txt" -Value "Congratulations! You are the 1,000,000th visitor of this computer.`r`nDo NOT turn off your computer. Clippy is watching."
+
+      - name: Install 10 apps
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+
+          $apps = @(
+            "open-shell", "winamp", "mpc-hc", "pidgin", "firefox",
+            "winrar", "irfanview", "cdburnerxp", "dosbox", "scummvm"
+          )
+
+          $total = $apps.Count
+          $i = 0
+          foreach ($app in $apps) {
+            $i++
+            Write-Host ("=== [{0}/{1}] Installing {2} ===" -f $i, $total, $app)
+            try {
+              choco install $app -y --no-progress --limit-output
+              if ($LASTEXITCODE -ne 0) { Write-Warning "$app failed, continuing" }
+            } catch {
+              Write-Warning "$app threw an error, continuing"
+            }
+          }
+          Write-Host "Finished installing apps"
+          exit 0
+
+      - name: Windows 7 wallpaper
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $w = 1920; $h = 1080
+          $bmp = New-Object System.Drawing.Bitmap $w, $h
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.SmoothingMode = 'AntiAlias'
+          $g.CompositingQuality = 'HighQuality'
+          $g.InterpolationMode = 'HighQualityBicubic'
+
+          $rect = New-Object System.Drawing.Rectangle 0, 0, $w, $h
+          $bg = New-Object System.Drawing.Drawing2D.LinearGradientBrush($rect, [System.Drawing.Color]::FromArgb(3,14,52), [System.Drawing.Color]::FromArgb(35,120,210), 20.0)
+          $g.FillRectangle($bg, $rect)
+
+          $gp = New-Object System.Drawing.Drawing2D.GraphicsPath
+          $gp.AddEllipse(250, -250, 1750, 1500)
+          $pg = New-Object System.Drawing.Drawing2D.PathGradientBrush($gp)
+          $pg.CenterColor = [System.Drawing.Color]::FromArgb(240, 125, 220, 255)
+          $pg.SurroundColors = @([System.Drawing.Color]::FromArgb(0, 20, 90, 190))
+          $g.FillPath($pg, $gp)
+
+          function Draw-Ribbon($pts, $strength) {
+            $widths = 120, 86, 58, 36, 20, 9, 3
+            $factors = 0.10, 0.14, 0.20, 0.30, 0.45, 0.70, 1.00
+            for ($n = 0; $n -lt $widths.Count; $n++) {
+              $alpha = [int][math]::Min(255, $strength * $factors[$n])
+              $pen = [System.Drawing.Pen]::new([System.Drawing.Color]::FromArgb($alpha, 205, 238, 255), [single]$widths[$n])
+              $pen.StartCap = 'Round'
+              $pen.EndCap = 'Round'
+              $g.DrawCurve($pen, $pts, 0.5)
+              $pen.Dispose()
+            }
+          }
+          function P($x, $y) { [System.Drawing.PointF]::new([single]$x, [single]$y) }
+
+          Draw-Ribbon ([System.Drawing.PointF[]]@((P -150 560), (P 450 420), (P 1000 470), (P 1600 230), (P 2100 110))) 150
+          Draw-Ribbon ([System.Drawing.PointF[]]@((P -150 820), (P 500 640), (P 1100 720), (P 1700 430), (P 2100 300))) 230
+          Draw-Ribbon ([System.Drawing.PointF[]]@((P -150 900), (P 600 790), (P 1200 870), (P 1800 610), (P 2100 520))) 170
+          Draw-Ribbon ([System.Drawing.PointF[]]@((P -150 1020), (P 700 940), (P 1300 1000), (P 1900 790), (P 2100 730))) 120
+
+          $rnd = New-Object System.Random 7
+          for ($i = 0; $i -lt 70; $i++) {
+            $x = $rnd.Next(0, $w); $y = $rnd.Next(0, $h); $r = $rnd.Next(2, 7)
+            $a = $rnd.Next(40, 140)
+            $b = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb($a, 255, 255, 255))
+            $g.FillEllipse($b, $x, $y, $r, $r)
+            $b.Dispose()
+          }
+
+          $fadeRect = New-Object System.Drawing.Rectangle 0, ($h - 200), $w, 200
+          $fade = New-Object System.Drawing.Drawing2D.LinearGradientBrush($fadeRect, [System.Drawing.Color]::FromArgb(0, 0, 20, 70), [System.Drawing.Color]::FromArgb(110, 0, 20, 70), 90.0)
+          $g.FillRectangle($fade, $fadeRect)
+
+          $g.Dispose()
+
+          $file = "C:\Users\Public\Pictures\win7-wallpaper.png"
+          New-Item -ItemType Directory -Path (Split-Path $file) -Force | Out-Null
+          $bmp.Save($file, [System.Drawing.Imaging.ImageFormat]::Png)
+          $bmp.Dispose()
+          Write-Host "Wallpaper saved to $file"
+
+      - name: Apply Windows 7 theme
+        shell: pwsh
+        run: |
+          $wall = "C:\Users\Public\Pictures\win7-wallpaper.png"
+
+          function Set-Val($path, $name, $value, $type) {
+            if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
+            New-ItemProperty -Path $path -Name $name -Value $value -PropertyType $type -Force | Out-Null
+          }
+
+          function Apply-Look($root) {
+            Set-Val "$root\Control Panel\Desktop" Wallpaper $wall String
+            Set-Val "$root\Control Panel\Desktop" WallpaperStyle '10' String
+            Set-Val "$root\Control Panel\Desktop" TileWallpaper '0' String
+
+            $pers = "$root\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+            Set-Val $pers AppsUseLightTheme 1 DWord
+            Set-Val $pers SystemUsesLightTheme 0 DWord
+            Set-Val $pers EnableTransparency 1 DWord
+            Set-Val $pers ColorPrevalence 1 DWord
+            Set-Val "$root\Software\Microsoft\Windows\DWM" ColorPrevalence 1 DWord
+            Set-Val "$root\Software\Microsoft\Windows\DWM" AccentColor 0xFFC88246 DWord
+            Set-Val "$root\Software\Microsoft\Windows\DWM" EnableWindowColorization 1 DWord
+            Set-Val "$root\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent" AccentColorMenu 0xFFC88246 DWord
+            Set-Val "$root\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent" StartColorMenu 0xFFA86A30 DWord
+
+            $adv = "$root\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+            Set-Val $adv TaskbarAl 0 DWord
+            Set-Val $adv ShowTaskViewButton 0 DWord
+            Set-Val $adv TaskbarDa 0 DWord
+            Set-Val $adv TaskbarMn 0 DWord
+            Set-Val $adv HideFileExt 0 DWord
+            Set-Val "$root\Software\Microsoft\Windows\CurrentVersion\Search" SearchboxTaskbarMode 0 DWord
+
+            $ids = '{20D04FE0-3AEA-1069-A2D8-08002B30309D}', '{59031a47-3f72-44a7-89c5-5595fe6b30ee}', '{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}', '{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}', '{645FF040-5081-101B-9F08-00AA002F954E}'
+            foreach ($k in 'NewStartPanel', 'ClassicStartMenu') {
+              foreach ($id in $ids) {
+                Set-Val "$root\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\$k" $id 0 DWord
+              }
+            }
+
+            $os = "$root\Software\OpenShell\StartMenu\Settings"
+            Set-Val $os MenuStyle 'Win7' String
+            Set-Val $os Skin1 'Windows Aero' String
+            Set-Val $os StartButtonType 'AeroButton' String
+
+            $exe = "C:\Program Files\Open-Shell\StartMenu.exe"
+            if (Test-Path $exe) {
+              Set-Val "$root\Software\Microsoft\Windows\CurrentVersion\Run" OpenShellMenu ('"' + $exe + '" -startup') String
+            }
+          }
+
+          Apply-Look "HKCU:"
+
+          reg load HKU\DefUser C:\Users\Default\NTUSER.DAT | Out-Null
+          try {
+            Apply-Look "Registry::HKEY_USERS\DefUser"
+          } catch {
+            Write-Warning "Default profile theme failed: $_"
+          }
+          [gc]::Collect()
+          [gc]::WaitForPendingFinalizers()
+          Start-Sleep -Seconds 3
+          reg unload HKU\DefUser | Out-Null
+
+          Write-Host "Windows 7 theme applied"
+
+      - name: Stream the screen (only if a stream key is set)
+        shell: pwsh
+        env:
+          STREAM_URL: ${{ secrets.STREAM_URL }}
+        run: |
+          if (-not $env:STREAM_URL) {
+            Write-Host "No STREAM_URL secret set, so the screen is not being streamed yet. AnyDesk viewing works regardless."
+            exit 0
+          }
+          choco install ffmpeg -y --no-progress --limit-output
+          $ff = "$env:ProgramData\chocolatey\bin\ffmpeg.exe"
+          Start-Process $ff -ArgumentList '-f','gdigrab','-framerate','30','-i','desktop','-c:v','libx264','-preset','veryfast','-pix_fmt','yuv420p','-maxrate','4500k','-bufsize','9000k','-g','60','-f','flv',$env:STREAM_URL -WindowStyle Hidden
+          Start-Sleep -Seconds 5
+          Write-Host "ffmpeg is running in the background, pushing the desktop to the stream key"
+
+      - name: Show login details
+        shell: pwsh
+        run: |
+          Write-Host ""
+          Write-Host "=== ANYDESK ==="
+          Write-Host "ID:       $env:ANYDESK_ID"
+          Write-Host "Password: admin123"
+          Write-Host ""
+          Write-Host "=== WINDOWS LOGIN ==="
+          Write-Host "Username: admin"
+          Write-Host "Password: password"
+          Write-Host "=============================="
+
+      - name: Keep alive
+        shell: pwsh
+        run: |
+          while ($true) {
+            Write-Host "[$(Get-Date)] Active - AnyDesk $env:ANYDESK_ID - the stream is live if a stream key was set"
+            Start-Sleep -Seconds 300
+          }
