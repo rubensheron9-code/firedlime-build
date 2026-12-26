@@ -74,6 +74,12 @@ jobs:
           Write-Host "ANYDESK ID IS: $id"
           "ANYDESK_ID=$id" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+          "### AnyDesk" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "ID: **$id**" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "Password: admin123" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "Windows login: admin / password" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "Last get-id output: $($out.Trim())" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
       - name: Funny desktop shortcuts
         shell: pwsh
         run: |
