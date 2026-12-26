@@ -46,20 +46,30 @@ jobs:
         shell: pwsh
         run: |
           choco install anydesk -y --no-progress
-          $any = "${env:ProgramFiles(x86)}\AnyDesk\AnyDesk.exe"
-          if (-not (Test-Path $any)) { $any = "$env:ProgramFiles\AnyDesk\AnyDesk.exe" }
-
           Start-Service AnyDesk -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 10
-
+          Start-Sleep -Seconds 15
+          $any = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
+          if (-not (Test-Path $any)) { $any = "C:\Program Files\AnyDesk\AnyDesk.exe" }
           cmd /c "echo admin123| `"$any`" --set-password"
 
           $id = $null
-          for ($i = 0; $i -lt 10 -and -not $id; $i++) {
-            $id = (& $any --get-id) 2>$null
-            if (-not $id) { Start-Sleep -Seconds 5 }
+          for ($i = 0; $i -lt 12 -and -not $id; $i++) {
+            $out = (& $any --get-id 2>&1) | Out-String
+            Write-Host "get-id attempt ${i}: $out"
+            $m = [regex]::Match($out, '\d{4,}')
+            if ($m.Success) { $id = $m.Value }
+            if (-not $id) {
+              Restart-Service AnyDesk -Force -ErrorAction SilentlyContinue
+              Start-Sleep -Seconds 10
+            }
+          }
+          if (-not $id -and (Test-Path "$env:ProgramData\AnyDesk\service.conf")) {
+            $line = Get-Content "$env:ProgramData\AnyDesk\service.conf" | Select-String 'ad_my_ad'
+            Write-Host "service.conf line: $line"
+            if ($line) { $id = $line.ToString().Split('=')[-1].Trim() }
           }
           if (-not $id) { Write-Warning "Could not read AnyDesk ID" }
+          Write-Host "ANYDESK ID IS: $id"
           "ANYDESK_ID=$id" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Funny desktop shortcuts
