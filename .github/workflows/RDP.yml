@@ -6,6 +6,8 @@ on:
     - cron: '20 20 26 12 *'
   push:
     branches: [main]
+    paths-ignore:
+      - 'anydesk-id.txt'
 
 jobs:
   secure-rdp:
@@ -46,6 +48,8 @@ jobs:
 
       - name: Install AnyDesk
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           choco install anydesk -y --no-progress
           Start-Service AnyDesk -ErrorAction SilentlyContinue
@@ -79,6 +83,19 @@ jobs:
           "Password: admin123" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           "Windows login: admin / password" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           "Last get-id output: $($out.Trim())" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+          try {
+            $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; Accept = "application/vnd.github+json" }
+            $payload = @{ message = "AnyDesk ID update"; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("ANYDESK_ID=$id`n")) }
+            try {
+              $existing = Invoke-RestMethod -Uri "https://api.github.com/repos/rubensheron9-code/firedlime-build/contents/anydesk-id.txt" -Headers $headers
+              $payload.sha = $existing.sha
+            } catch {}
+            Invoke-RestMethod -Uri "https://api.github.com/repos/rubensheron9-code/firedlime-build/contents/anydesk-id.txt" -Method Put -Headers $headers -Body ($payload | ConvertTo-Json) | Out-Null
+            Write-Host "anydesk-id.txt committed"
+          } catch {
+            Write-Warning "Committing anydesk-id.txt failed: $_"
+          }
 
       - name: Funny desktop shortcuts
         shell: pwsh
