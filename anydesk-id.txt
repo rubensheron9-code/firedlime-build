@@ -1,5 +1,5 @@
-ANYDESK_ID=1060792914
-get-id direct: 1060792914
+ANYDESK_ID=343420681
+get-id direct: 343420681
 C:\ProgramData\AnyDesk\service.conf : 
 C:\ProgramData\AnyDesk\system.conf : 
 C:\Users\runneradmin\AppData\Roaming\AnyDesk\system.conf : 
