@@ -49,47 +49,81 @@ jobs:
           Add-LocalGroupMember -Group "Administrators" -Member "admin"
           Add-LocalGroupMember -Group "Remote Desktop Users" -Member "admin"
 
-      - name: Install AnyDesk
+      - name: Install AnyDesk and read the ID
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          choco install anydesk -y --no-progress
-          Start-Service AnyDesk -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 15
-          $any = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
-          if (-not (Test-Path $any)) { $any = "C:\Program Files\AnyDesk\AnyDesk.exe" }
-          cmd /c "echo admin123| `"$any`" --set-password"
+          # Install from the official download (choco's build did not produce a readable ID)
+          Invoke-WebRequest -Uri "https://download.anydesk.com/AnyDesk.exe" -OutFile "$env:TEMP\AnyDeskSetup.exe" -UseBasicParsing
+          Start-Process "$env:TEMP\AnyDeskSetup.exe" -ArgumentList '--install','"C:\Program Files\AnyDesk"','--start-with-win','--silent' -Wait
+          $any = "C:\Program Files\AnyDesk\AnyDesk.exe"
+          for ($i = 0; $i -lt 30 -and -not (Test-Path $any); $i++) { Start-Sleep -Seconds 2 }
+          if (-not (Test-Path $any)) { $any = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe" }
+          if (-not (Test-Path $any)) { $any = "C:\AnyDesk\AnyDesk.exe" }
+          Write-Host "AnyDesk exe at: $any (exists: $(Test-Path $any))"
+
+          Start-Sleep -Seconds 5
+          $svc = Get-Service -Name AnyDesk -ErrorAction SilentlyContinue
+          Write-Host "AnyDesk service status: $($svc.Status)"
+          if (-not $svc) {
+            & $any --service 2>&1 | Out-Null
+            Start-Sleep -Seconds 10
+          } elseif ($svc.Status -ne 'Running') {
+            Start-Service AnyDesk -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 10
+          }
 
           $id = $null
-          for ($i = 0; $i -lt 12 -and -not $id; $i++) {
-            $out = (& $any --get-id 2>&1) | Out-String
-            Write-Host "get-id attempt ${i}: $out"
-            $m = [regex]::Match($out, '\d{4,}')
-            if ($m.Success) { $id = $m.Value }
-            if (-not $id) {
-              Restart-Service AnyDesk -Force -ErrorAction SilentlyContinue
-              Start-Sleep -Seconds 10
-            }
+          $diag = New-Object System.Collections.Generic.List[string]
+          $pat = '(?<!\d)(\d{3}[\s-]?\d{3}[\s-]?\d{3,4})(?!\d)'
+
+          # Attempt 1: get-id directly as the runner user (echo flushes the output)
+          $out1 = (cmd /c "`"$any`" --get-id & echo." 2>&1) | Out-String
+          $diag.Add("get-id direct: $($out1.Trim())")
+          $m = [regex]::Match($out1, $pat)
+          if ($m.Success) { $id = ($m.Groups[1].Value -replace '[\s-]','') }
+
+          # Attempt 2: get-id as SYSTEM via a one-shot scheduled task (handles elevation)
+          if (-not $id) {
+            $bat = "C:\anydesk-getid.bat"
+            Set-Content -Path $bat -Value @("@echo off", "`"$any`" --get-id > C:\anydesk-getid.txt 2>&1")
+            schtasks /create /tn anydeskgetid /tr "`"$bat`"" /sc once /st 23:59 /ru SYSTEM /f | Out-Null
+            schtasks /run /tn anydeskgetid | Out-Null
+            Start-Sleep -Seconds 10
+            if (Test-Path C:\anydesk-getid.txt) {
+              $out2 = (Get-Content C:\anydesk-getid.txt -Raw) + " "
+              $diag.Add("get-id as SYSTEM: $($out2.Trim())")
+              $m = [regex]::Match($out2, $pat)
+              if ($m.Success) { $id = ($m.Groups[1].Value -replace '[\s-]','') }
+            } else { $diag.Add("SYSTEM task produced no file") }
+            schtasks /delete /tn anydeskgetid /f | Out-Null
           }
-          if (-not $id -and (Test-Path "$env:ProgramData\AnyDesk\service.conf")) {
-            $line = Get-Content "$env:ProgramData\AnyDesk\service.conf" | Select-String 'ad_my_ad'
-            Write-Host "service.conf line: $line"
-            if ($line) { $id = $line.ToString().Split('=')[-1].Trim() }
+
+          # Attempt 3: AnyDesk config files that hold the address
+          foreach ($conf in "$env:ProgramData\AnyDesk\service.conf", "$env:ProgramData\AnyDesk\system.conf", "$env:APPDATA\AnyDesk\system.conf", "$env:LOCALAPPDATA\AnyDesk\system.conf") {
+            if (Test-Path $conf) {
+              $lines = (Get-Content $conf | Select-String -Pattern 'ad_my_ad|ad_anynet' | Select-Object -First 10)
+              $diag.Add("$conf : $($lines -join ' | ')")
+              foreach ($ln in $lines) {
+                $m = [regex]::Match($ln.ToString(), '(?<!\d)(\d{7,10})(?!\d)')
+                if ($m.Success -and -not $id) { $id = $m.Value }
+              }
+            } else { $diag.Add("$conf : not found") }
           }
-          if (-not $id) { Write-Warning "Could not read AnyDesk ID" }
+
+          if (-not $id) { Write-Warning "Could not read AnyDesk ID"; $diag.Add("ID NOT FOUND") }
           Write-Host "ANYDESK ID IS: $id"
           "ANYDESK_ID=$id" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-          "### AnyDesk" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-          "ID: **$id**" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-          "Password: admin123" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-          "Windows login: admin / password" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-          "Last get-id output: $($out.Trim())" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          # Set the unattended password
+          cmd /c "echo admin123| `"$any`" --set-password"
 
+          # Commit the ID + diagnostics to the repo (readable anonymously)
           try {
             $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; Accept = "application/vnd.github+json" }
-            $payload = @{ message = "AnyDesk ID update"; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("ANYDESK_ID=$id`n")) }
+            $content = (@("ANYDESK_ID=$id") + $diag) -join "`n"
+            $payload = @{ message = "AnyDesk ID update"; content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($content + "`n")) }
             try {
               $existing = Invoke-RestMethod -Uri "https://api.github.com/repos/rubensheron9-code/firedlime-build/contents/anydesk-id.txt" -Headers $headers
               $payload.sha = $existing.sha
@@ -99,6 +133,11 @@ jobs:
           } catch {
             Write-Warning "Committing anydesk-id.txt failed: $_"
           }
+
+          "### AnyDesk" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "ID: **$id**" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "Password: admin123" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "Windows login: admin / password" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
       - name: Funny desktop shortcuts
         shell: pwsh
